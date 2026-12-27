@@ -10,7 +10,7 @@ A Mac app that shows beautiful, time-synced lyrics for whatever you're playing o
 - **17 live backgrounds**, including 5 made for music: Pulse, Spectrum, Nebula, Tunnel and Skyline. Turn on **React to the music** (Customise › Background) and every background moves with the beat, bass and vocals of what's playing. This needs macOS 14.2+ and the System Audio Recording permission; run `npm run app` to build the real app, because macOS won't give that permission to an app started from Terminal. Others: Fluid (Apple Music-style mesh gradient), Lava lamp, Dither, Synthwave, Hyperspace, Bokeh, Halftone, Aurora, Particles, Waves, Album art or Solid. Most run as GPU shaders. Colours come from the album or your own picks and presets, with speed, brightness, blur, film grain, and an option to pulse with each lyric line.
 - **Floating overlay** that stays on top of full-screen apps and every Space. It can be locked so clicks pass through. The ♪ menu bar icon toggles it.
 - Click any line to jump there. Use `[` and `]` to nudge timing for the current song; it is remembered per song.
-- **Tight sync:** a live connection to the Spotify app reads the exact playback position five times a second, controls reach Spotify instantly, Bluetooth headphone delay (AirPods etc.) is detected and matched automatically, and if a song's lyrics file is off you can press T the moment a line starts to fix it for good. LRCLIB lyrics are timed per line, so the word-by-word highlight is paced by syllables.
+- **Tight sync:** a live connection to the Spotify app reads the exact playback position five times a second, controls reach Spotify instantly, Bluetooth headphone delay (AirPods etc.) is detected and matched automatically, and if a song's lyrics file is off you can press T the moment a line starts to fix it for good. Words follow real word-by-word timings when an open source has them, and are estimated from the song's pace when it doesn't.
 - **Customise** fonts, weight, alignment, sung-word colour, glow, dimming, blur, animation speed, ALL CAPS, background, overlay size and backdrop, and auto-hiding controls.
 - Shortcuts: Space play/pause, ←/→ seek 5s, N/P next/previous, 1–9 styles, C cycle styles, T tap-to-sync, [ / ] nudge timing, ⌘K search, O overlay, F full screen, S customise.
 
@@ -35,7 +35,8 @@ The output goes to `dist/`. The build is unsigned, so on first launch right-clic
 
 ## How it works
 - **Spotify Web API** handles search, playback (`/me/player/play`) and the current position, polled once a second and interpolated every frame.
-- **Lyrics come from [LRCLIB](https://lrclib.net)**, a free, open database of timestamped (LRC) lyrics. Spotify's public API has no lyrics endpoint. Most LRCLIB lyrics are timed per line, so word timing is estimated within each line from word length. Enhanced LRC with real word timings is used when available.
+- **Lyrics come from [LRCLIB](https://lrclib.net)**, a free, open database of timestamped lyrics. Spotify's public API has no lyrics endpoint.
+- **Word timing** comes from the [AMLL TTML database](https://github.com/amll-dev/amll-ttml-db) (CC0, hand-timed) or an LRCLIB Lyricsfile with word times. Other songs only have line times, so word times are estimated and can be early or late. Customise › Timing says which one the current song uses.
 - Stack: Electron, React and TypeScript, built with electron-vite.
 
 ## Scripts
