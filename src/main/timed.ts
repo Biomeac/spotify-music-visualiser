@@ -73,6 +73,41 @@ export function lineDistance(timed: TimedLine[], lrc: string): number | null {
   return gaps.sort((a, b) => a - b)[gaps.length >> 1]
 }
 
+/**
+ * How unevenly time is shared between the words of a line (0 = perfectly even). Uploads whose word times
+ * went wrong cram some words together and stretch others, so they score high.
+ */
+export function unevenness(timed: TimedLine[]): number {
+  const spread = (a: number[]) => {
+    const mean = a.reduce((x, y) => x + y, 0) / a.length
+    return mean ? Math.sqrt(a.reduce((x, y) => x + (y - mean) ** 2, 0) / a.length) / mean : 0
+  }
+  const scores = timed
+    .filter((l) => l.parts.length > 3)
+    .map(({ parts }) => {
+      const durations = parts.map((p) => p.end - p.start)
+      return Math.min(spread(durations), spread(durations.map((d, i) => d / (parts[i].text.trim().length || 1))))
+    })
+    .sort((a, b) => a - b)
+  return scores.length ? scores[scores.length >> 1] : 0
+}
+
+/** Above this, word times were worse than an estimate in every song checked against hand-timed lyrics. */
+const BROKEN = 0.85
+
+/** The most believable word-timed upload that agrees with the line times in use. */
+export function bestLyricsfile(files: (string | null | undefined)[], lrc: string | null): TimedLine[] | null {
+  let best: TimedLine[] | null = null
+  let bestScore = BROKEN
+  for (const yaml of new Set(files)) {
+    const timed = parseLyricsfile(yaml)
+    if (!timed || (lrc && (lineDistance(timed, lrc) ?? Infinity) >= 0.6)) continue
+    const score = unevenness(timed)
+    if (score < bestScore) [best, bestScore] = [timed, score]
+  }
+  return best
+}
+
 /** Hand-timed lyrics listed under this exact Spotify track. */
 export async function amllById(track: Track): Promise<TimedLine[] | null> {
   if (!/^[A-Za-z0-9]{22}$/.test(track.id)) return null

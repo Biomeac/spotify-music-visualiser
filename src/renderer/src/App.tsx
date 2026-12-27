@@ -198,7 +198,7 @@ export default function App() {
       <main className="stage">{body}</main>
       {connected && <NowPlaying playback={playback} onError={onError} />}
       {(toast || pollError) && <div className="toast">{toast ?? pollError}</div>}
-      {showSettings && <SettingsPanel settings={settings} auth={auth} track={track} wordTiming={lines.length ? (lyrics?.timed ? 'exact' : 'estimated') : null} output={{ name: playback.outputName ?? null, latencyMs: playback.outputLatencyMs ?? 0 }} onClose={() => setShowSettings(false)} />}
+      {showSettings && <SettingsPanel settings={settings} auth={auth} track={track} wordTiming={lines.length ? (lyrics?.timed ? 'real' : 'estimated') : null} output={{ name: playback.outputName ?? null, latencyMs: playback.outputLatencyMs ?? 0 }} onClose={() => setShowSettings(false)} />}
     </div>
   )
 }

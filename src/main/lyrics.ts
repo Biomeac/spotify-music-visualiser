@@ -1,5 +1,5 @@
 import type { LyricsResult, TimedLine, Track } from '../shared'
-import { amllById, amllByName, lineDistance, parseLyricsfile } from './timed'
+import { amllById, amllByName, bestLyricsfile, lineDistance } from './timed'
 
 // LRCLIB (https://lrclib.net): free, open, no API key, timestamped (LRC) lyrics.
 const BASE = 'https://lrclib.net/api'
@@ -100,13 +100,8 @@ async function fromLrclib(track: Track): Promise<{ result: LyricsResult; wordTim
       const alt = toResult(track.id, near[0])
       if (alt.status === 'found' || result.status === 'not-found') result = alt
     }
-    // Any upload of this song with word times beats one with only line times, as long as the two agree.
-    let wordTimed = parseLyricsfile(exact?.lyricsfile)
-    for (const r of near) {
-      if (wordTimed) break
-      const words = parseLyricsfile(r.lyricsfile)
-      if (words && (!result.synced || (lineDistance(words, result.synced) ?? Infinity) < 0.6)) wordTimed = words
-    }
+    // Any upload of this song with good word times beats one with only line times.
+    const wordTimed = bestLyricsfile([exact, ...near].map((r) => r?.lyricsfile), result.synced)
     return { result, wordTimed }
   } catch (e) {
     return { result: { trackId: track.id, status: 'error', synced: null, plain: null, source: String((e as Error).message) }, wordTimed: null }

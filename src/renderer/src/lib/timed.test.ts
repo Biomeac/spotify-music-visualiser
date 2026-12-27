@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { parseTtml } from './ttml.ts'
-import { lineDistance, parseLyricsfile } from '../../../main/timed.ts'
+import { bestLyricsfile, lineDistance, parseLyricsfile } from '../../../main/timed.ts'
 
 test('TTML: word times, spaces, backing vocals and translations', () => {
   const lines = parseTtml(
@@ -30,4 +30,19 @@ test('line distance tells versions of a song apart', () => {
   assert.equal(lineDistance(timed, lrc(0)), 0)
   assert.equal(lineDistance(timed, lrc(3)), 3)
   assert.equal(lineDistance(timed, '[00:01.00]something else'), null)
+})
+
+test('picks the believable upload and refuses broken word times', () => {
+  // Five lines of four words; `at` places each word within its 2-second line.
+  const file = (at: number[]) =>
+    'lines:\n' +
+    [0, 1, 2, 3, 4]
+      .map((n) => `  - text: line number is ${n}\n    start_ms: ${n * 4000}\n    end_ms: ${n * 4000 + 2000}\n    words:\n` + ['line ', 'number ', 'is ', String(n)].map((w, i) => `      - text: '${w}'\n        start_ms: ${n * 4000 + at[i]}\n`).join(''))
+      .join('')
+  const good = file([0, 400, 1100, 1400])
+  const crammed = file([0, 20, 40, 60])
+  const lrc = [0, 4, 8, 12, 16].map((t, n) => `[00:${String(t).padStart(2, '0')}.00]Line number is ${n}`).join('\n')
+  assert.equal(bestLyricsfile([crammed, null, good], lrc)?.[0].parts[1].start, 0.4)
+  assert.equal(bestLyricsfile([crammed], lrc), null)
+  assert.equal(bestLyricsfile([good], lrc.replace(/00:/g, '01:')), null)
 })

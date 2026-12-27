@@ -145,7 +145,7 @@ function MusicCard({ on, onChange }: { on: boolean; onChange: (v: boolean) => vo
   )
 }
 
-export default function SettingsPanel({ settings, auth, track, output, wordTiming, onClose }: { settings: Settings; auth: AuthStatus; track: Track | null; wordTiming?: 'exact' | 'estimated' | null; output?: { name: string | null; latencyMs: number }; onClose: () => void }) {
+export default function SettingsPanel({ settings, auth, track, output, wordTiming, onClose }: { settings: Settings; auth: AuthStatus; track: Track | null; wordTiming?: 'real' | 'estimated' | null; output?: { name: string | null; latencyMs: number }; onClose: () => void }) {
   const [tab, setTab] = useState<Tab>('style')
   const set = (patch: Partial<Settings>) => window.api.setSettings(patch)
   const bg = settings.background
@@ -355,8 +355,8 @@ export default function SettingsPanel({ settings, auth, track, output, wordTimin
             )}
             {track && wordTiming && (
               <small className="hint">
-                {wordTiming === 'exact'
-                  ? 'Word timing: exact. Every word of this song was timed to the recording.'
+                {wordTiming === 'real'
+                  ? 'Word timing: real. Each word of this song was timed to the recording.'
                   : 'Word timing: estimated. Only the start of each line is known for this song, so words inside a line can be early or late.'}
               </small>
             )}
