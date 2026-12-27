@@ -61,7 +61,7 @@ export function NeonLyrics({ lines, t }: Props) {
           ? line.words.map((w, i) => {
               const p = wordProgress(w, t)
               return (
-                <span key={i} className={`nw ${p > 0 ? 'lit' : ''}`} style={{ '--d': `${hash(w.text, i) * 0.25}s` } as CSSProperties}>
+                <span key={i} className={`nw ${p > 0 ? 'lit' : ''}`} style={{ '--d': `${hash(w.text, i) * 0.04}s` } as CSSProperties}>
                   {w.text}
                   {i < line.words.length - 1 ? ' ' : ''}
                 </span>
@@ -132,14 +132,15 @@ export function BounceLyrics({ lines, t }: Props) {
   let ball: CSSProperties | null = null
   if (line?.text && centres.length === line.words.length) {
     const words = line.words
-    let i = words.findIndex((w) => t < w.end)
-    if (i === -1) i = words.length - 1
-    const w = words[i]
-    const prevC = centres[Math.max(0, i - 1)]
-    const c = centres[i]
-    // Hop from previous word to this one during the first part of the word, then rest on it.
-    const hopDur = Math.min(0.35, (w.end - w.start) * 0.6)
-    const hp = i === 0 && t < w.start ? 0 : Math.max(0, Math.min(1, (t - w.start) / Math.max(0.05, hopDur)))
+    // Rest on the word being sung, then hop during its last part so the ball lands on the next word
+    // exactly as that word starts.
+    let i = 0
+    while (i < words.length - 1 && t >= words[i + 1].start) i++
+    const next = words[i + 1]
+    const prevC = centres[i]
+    const c = centres[next ? i + 1 : i]
+    const hopDur = next ? Math.max(0.05, Math.min(0.35, (next.start - words[i].start) * 0.6)) : 1
+    const hp = next ? Math.max(0, Math.min(1, (t - (next.start - hopDur)) / hopDur)) : 0
     const x = prevC.x + (c.x - prevC.x) * hp
     const y = Math.min(prevC.y, c.y) - 14 - Math.sin(Math.PI * hp) * 46
     ball = { transform: `translate(${x}px, ${y}px) scale(${hp > 0.92 || hp < 0.08 ? '1.15, 0.85' : '1'})` }

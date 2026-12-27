@@ -357,12 +357,12 @@ export default function SettingsPanel({ settings, auth, track, output, onClose }
             <Slider label="Offset" value={settings.offsetMs} min={-3000} max={3000} step={50} onChange={(v) => set({ offsetMs: v })} fmt={secs} />
             <small className="hint">Move right if lyrics appear late on every song, left if they appear early.</small>
             <Toggle checked={settings.autoLatency !== false} onChange={(v) => set({ autoLatency: v })}>
-              Match Bluetooth headphone delay
+              Match Bluetooth and AirPlay delay
             </Toggle>
             <small className="hint">
               {output?.name
                 ? `Playing through ${output.name}${output.latencyMs ? `, so lyrics wait ${(output.latencyMs / 1000).toFixed(2)}s for the sound.` : '. No delay needed.'}`
-                : 'Detects AirPods and other Bluetooth outputs, which play a moment after Spotify’s clock.'}
+                : 'Detects Bluetooth and AirPlay outputs, which play a moment after Spotify’s clock.'}
             </small>
             <div className="eyebrow">Connection</div>
             <small className="hint">

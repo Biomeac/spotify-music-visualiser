@@ -2,6 +2,7 @@ import { shell } from 'electron'
 import { createServer, type Server } from 'node:http'
 import { randomBytes, createHash } from 'node:crypto'
 import { getSettings, loadTokens, saveTokens, type Tokens } from './store'
+import { Playhead } from './playhead'
 import { REDIRECT_PORT, REDIRECT_URI, type PlaybackState, type Track } from '../shared'
 
 // Spotify Authorization Code flow with PKCE: no client secret is needed or shipped.
@@ -118,17 +119,28 @@ export class RateLimitError extends Error {
   }
 }
 
+/** When a request really went out and came back, for working out the playback position. */
+interface Timing {
+  askedAt: number
+  answeredAt: number
+}
+
+const playhead = new Playhead()
+
 export const rateLimitedUntil = () => blockedUntil
 
-async function api<T = unknown>(path: string, init: RequestInit = {}, retried = false): Promise<T | null> {
+async function api<T = unknown>(path: string, init: RequestInit = {}, retried = false, timing?: Timing): Promise<T | null> {
   if (Date.now() < blockedUntil) throw new RateLimitError(blockedUntil)
+  const token = await accessToken() // may refresh first, which must not count as part of the request
+  if (timing) timing.askedAt = Date.now()
   const res = await fetch(`https://api.spotify.com/v1${path}`, {
     ...init,
-    headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', ...init.headers }
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...init.headers }
   })
+  if (timing) timing.answeredAt = Date.now()
   if (res.status === 401 && !retried && tokens) {
     tokens.expiresAt = 0
-    return api(path, init, true)
+    return api(path, init, true, timing)
   }
   if (res.status === 429) {
     const retryAfter = Number(res.headers.get('Retry-After'))
@@ -178,21 +190,20 @@ export async function search(q: string): Promise<Track[]> {
 }
 
 export async function nowPlaying(): Promise<PlaybackState> {
-  const sentAt = Date.now()
+  const timing: Timing = { askedAt: Date.now(), answeredAt: Date.now() }
   const r = await api<{
     is_playing: boolean
     progress_ms: number | null
     item: (SpotifyTrack & { type: string }) | null
     device?: { name: string }
-  }>('/me/player?additional_types=track')
-  // Spotify measures progress somewhere during the round trip; the midpoint is the best estimate.
-  const sampledAt = Math.round((sentAt + Date.now()) / 2)
+  }>('/me/player?additional_types=track', {}, false, timing)
+  const sampledAt = timing.answeredAt
   if (!r || !r.item || r.item.type !== 'track')
     return { track: null, isPlaying: false, progressMs: 0, sampledAt, device: r?.device?.name ?? null }
   return {
     track: toTrack(r.item),
     isPlaying: r.is_playing,
-    progressMs: r.progress_ms ?? 0,
+    progressMs: playhead.update({ trackId: r.item.id, isPlaying: r.is_playing, positionMs: r.progress_ms ?? 0, ...timing }),
     sampledAt,
     device: r.device?.name ?? null
   }

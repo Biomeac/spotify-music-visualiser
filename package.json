@@ -11,7 +11,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test --experimental-strip-types src/renderer/src/lib/*.test.ts",
+    "test": "node --test --experimental-strip-types src/renderer/src/lib/*.test.ts src/main/*.test.ts",
     "dist:mac": "electron-vite build && electron-builder --mac",
     "app": "node scripts/app.mjs"
   },
