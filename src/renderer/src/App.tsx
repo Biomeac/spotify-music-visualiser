@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useAppState } from './lib/useAppState'
 import { useArtPalette } from './lib/useArtColor'
-import { useActiveLine, songPositionMs, songTime } from './lib/clock'
+import { useActiveLine, songPositionMs, heardTime } from './lib/clock'
 import { lookFor } from './lib/look'
 import { startAudio, stopAudio } from './lib/audio'
 import { plainToLines } from './lib/lrc'
@@ -87,7 +87,7 @@ export default function App() {
       else if (e.key === '[') nudge(e.shiftKey ? -500 : -100)
       else if (e.key === 't' && trackId) {
         // Tap-to-sync: press T the moment you hear a line start. The nearest line is moved to now.
-        const now = songTime() - 0.1 // typical reaction time
+        const now = heardTime() - 0.1 // typical reaction time
         const near = ls.filter((l) => l.text).reduce<{ d: number } | null>((best, l) => {
           const d = l.start - now
           return Math.abs(d) < 4 && (!best || Math.abs(d) < Math.abs(best.d)) ? { d } : best
