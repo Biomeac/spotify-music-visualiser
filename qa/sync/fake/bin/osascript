@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "$QA_NODE" "$(dirname "$0")/../osascript.mjs" "$@"
