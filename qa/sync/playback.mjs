@@ -130,7 +130,7 @@ async function runOne(browser, sc) {
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
   const begin = Date.now()
-  const base = { index: 0, playing: true, pos: sc.startAt * 1000, at: begin, queue: sc.queue, startDelayMs: 80, eventMs: sc.eventMs ?? 4, positionStepMs: sc.positionStepMs ?? 1 }
+  const base = { index: 0, playing: true, pos: sc.startAt * 1000, at: begin, queue: sc.queue, startDelayMs: 80, eventMs: sc.eventMs ?? 4, autoplayAheadMs: sc.autoplayAheadMs, positionStepMs: sc.positionStepMs ?? 1 }
   player.write(base)
   // On "another device" the Mac's own Spotify is closed, so the app has to ask the Web API.
   const main = fork(join(here, 'fake/electron.cjs'), { env: sc.web ? { ...env, QA_LOCAL_CLOSED: '1' } : env })
@@ -162,7 +162,7 @@ async function runOne(browser, sc) {
     const samples = await page.evaluate(() => window.__samples)
     const log = readFileSync(`${file}.log`, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
     if (sc.queue.length > 1 && sc.queue[0].durationMs < (sc.startAt + sc.seconds) * 1000) events.push({ now: begin + sc.queue[0].durationMs - sc.startAt * 1000, what: 'next song' })
-    return { scenario: sc.name, ...analyse(sc, samples, log, begin, events), errors }
+    return { scenario: sc.name, ...analyse(sc, samples, log, begin, events), ...(sc.staysPaused && { unpaused: log.at(-1).playing }), errors }
   } finally {
     main.kill()
     await context.close()

@@ -53,6 +53,10 @@ export const scenarios = [
   act('Pause and play in Spotify', [{ at: 6, spotify: 'pause' }, { at: 9, spotify: 'play' }]),
   act('Next song in Spotify', [{ at: 4, spotify: 'next' }, { at: 6, spotify: 'seek', to: firstWord(other) - 1 }]),
   { name: 'Song ends, next begins', queue: [{ ...entry(usual), durationMs: 30000 }, entry(repeated)], startAt: 22, seconds: 22, steps: [] },
+  // Runs past 13s into the new song, when the app last corrects for this.
+  { name: 'Autoplay with Spotify 1.5s ahead', queue: [{ ...entry(usual), durationMs: 30000 }, entry(repeated)], startAt: 24, seconds: 24, steps: [], autoplayAheadMs: 1500 },
+  // The app may send "play" just after a song starts, which must never undo a pause.
+  ...[0.65, 0.7, 0.75, 2].map((s) => ({ name: `Pause ${s}s into the next song`, queue: [{ ...entry(usual), durationMs: 30000 }, entry(repeated)], startAt: 24, seconds: 12, steps: [{ at: 6 + s, spotify: 'pause' }], staysPaused: true })),
   act('Playing on another device (Web API)', [], { web: true, seconds: 25 }),
   act('Seek on another device (Web API)', [{ at: 8, spotify: 'seek', by: 15 }], { web: true, seconds: 25 }),
   act('Spotify reports position in 1s steps', [], { positionStepMs: 1000 }),

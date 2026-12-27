@@ -10,7 +10,10 @@ export function resolveAt(s, now = Date.now()) {
     p -= s.queue[index].durationMs
     index++
   }
-  return { index, song: s.queue[index], playing, pos: Math.min(p, s.queue[index].durationMs) }
+  pos = Math.min(p, s.queue[index].durationMs)
+  // The Mac app is reported to run ahead after a song starts by itself, until it is told to play again.
+  const reported = pos + (index !== s.index ? (s.autoplayAheadMs ?? 0) : 0)
+  return { index, song: s.queue[index], playing, pos, reported }
 }
 
 /** The player whose state lives in `file`. */
@@ -38,7 +41,8 @@ export function openPlayer(file) {
     else if (a === 'track') Object.assign(next, { index: s.queue.findIndex((q) => q.uri === arg), pos: 0, playing: true })
     else throw new Error(`Unknown command ${a}`)
     // Starting, seeking and changing song take Spotify a moment (it buffers), during which the song stands still.
-    if (a !== 'pause' && next.playing) next.at = now + s.startDelayMs
+    // Telling it to play while it already plays changes nothing you can hear.
+    if (a !== 'pause' && next.playing && !(a === 'play' && r.playing)) next.at = now + s.startDelayMs
     write(next)
   }
 

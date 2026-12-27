@@ -21,7 +21,7 @@ const hop = () => sleep(read().eventMs * (0.5 + Math.random()))
 function position() {
   const s = read()
   hop()
-  const p = resolveAt(s).pos
+  const p = resolveAt(s).reported
   hop()
   return Math.floor(p / s.positionStepMs) * s.positionStepMs / 1000
 }
