@@ -3,6 +3,7 @@ import { useAudioStatus } from '../lib/audio'
 import { useState, type ReactNode } from 'react'
 import {
   DEFAULT_BACKGROUND,
+  DEFAULT_MESSAGES,
   DEFAULT_TEXT,
   DEFAULT_UI,
   type AuthStatus,
@@ -431,7 +432,7 @@ export default function SettingsPanel({ settings, auth, track, output, wordTimin
             ) : (
               <small className="hint">Not signed in. Lyrics still follow the Spotify app on this Mac.</small>
             )}
-            <button className="ghost reset" onClick={() => set({ text: DEFAULT_TEXT, background: DEFAULT_BACKGROUND, ui: DEFAULT_UI, offsetMs: 0, fontScale: 1 })}>
+            <button className="ghost reset" onClick={() => set({ text: DEFAULT_TEXT, background: DEFAULT_BACKGROUND, ui: DEFAULT_UI, messages: DEFAULT_MESSAGES, offsetMs: 0, fontScale: 1 })}>
               Reset all customisation
             </button>
             <small className="hint">Lyrics from LRCLIB and AMLL TTML DB · Music from Spotify</small>

@@ -14,6 +14,8 @@ let tray: Tray | null = null
 let playback: PlaybackState = { track: null, isPlaying: false, progressMs: 0, sampledAt: Date.now(), device: null }
 let lyrics: LyricsResult | null = null
 let userName: string | null = null
+/** Set while the app quits, so closing the overlay then isn't mistaken for switching it off. */
+let quitting = false
 
 const preload = join(__dirname, '../preload/index.js')
 
@@ -69,7 +71,7 @@ function createOverlay() {
   applyOverlayLock()
   overlayWin.on('closed', () => {
     overlayWin = null
-    if (getSettings().overlayVisible) setSettings({ overlayVisible: false })
+    if (!quitting && getSettings().overlayVisible) setSettings({ overlayVisible: false })
   })
   load(overlayWin, 'overlay')
 }
@@ -153,13 +155,24 @@ function loadLyrics(track: Track | null) {
   }
   if (lyricsFor === track.id) return
   lyricsFor = track.id
-  lyrics = { trackId: track.id, status: 'loading', synced: null, plain: null, source: 'LRCLIB' }
-  broadcast('lyrics', lyrics)
+  if (lyrics?.trackId !== track.id) {
+    lyrics = { trackId: track.id, status: 'loading', synced: null, plain: null, source: 'LRCLIB' }
+    broadcast('lyrics', lyrics)
+  }
   // Not awaited inside the poll, so position updates keep flowing while lyrics load.
   fetchLyrics(track).then((result) => {
     if (playback.track?.id !== track.id) return
     lyrics = result
     broadcast('lyrics', lyrics)
+    if (result.status === 'error') {
+      // Offline or the service is down: keep trying while this song is on.
+      setTimeout(() => {
+        if (playback.track?.id !== track.id || lyrics?.status !== 'error') return
+        lyricsFor = null
+        loadLyrics(track)
+      }, 8000)
+      return
+    }
     // Warm the cache for what's coming up next so the next song starts instantly.
     if (spotify.isLoggedIn())
       spotify
@@ -300,6 +313,7 @@ ipcMain.handle('auth:login', async () => {
   mainWin?.focus()
   return authStatus()
 })
+ipcMain.handle('auth:cancel-login', () => spotify.cancelLogin())
 ipcMain.handle('auth:logout', () => {
   spotify.logout()
   userName = null
@@ -369,6 +383,10 @@ function allowMusicCapture() {
 }
 
 app.whenReady().then(() => {
+  spotify.onSignedOut(() => {
+    userName = null
+    broadcast('auth', authStatus())
+  })
   allowMusicCapture()
   createMainWindow()
   createTray()
@@ -387,4 +405,5 @@ app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
 
+app.on('before-quit', () => (quitting = true))
 app.on('will-quit', () => local.stopLive())

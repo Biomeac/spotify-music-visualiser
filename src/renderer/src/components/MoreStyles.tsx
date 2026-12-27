@@ -1,7 +1,9 @@
-import type { CSSProperties } from 'react'
+import { useLayoutEffect, useRef, type CSSProperties } from 'react'
 import type { Track } from '../../../shared'
 import { activeLineIndex, wordProgress, type Line } from '../lib/lrc'
 import { hash } from '../lib/hash'
+import { letters } from '../lib/text'
+import { useFit } from '../lib/useFit'
 
 interface Props {
   lines: Line[]
@@ -22,6 +24,7 @@ const tc = (s: number) => {
 export function PosterLyrics({ lines, t, track }: Props) {
   const active = activeLineIndex(lines, t)
   const line = lines[active]
+  const fitRef = useFit<HTMLDivElement>([active, lines], { width: true })
   const sungCount = lines.filter((l) => l.text).length
   const number = lines.slice(0, active + 1).filter((l) => l.text).length
   const words = line?.text ? line.words : []
@@ -36,7 +39,7 @@ export function PosterLyrics({ lines, t, track }: Props) {
         </span>
         <span>{track?.artists}</span>
       </div>
-      <div className="poster-words" key={active} style={{ fontSize: `calc(${size} * var(--scale))` }}>
+      <div className="poster-words" ref={fitRef} key={active} style={{ fontSize: `calc(${size} * var(--scale) * var(--fit, 1))` }}>
         {words.length ? (
           words.map((w, i) => {
             const p = wordProgress(w, t)
@@ -61,10 +64,20 @@ export function PosterLyrics({ lines, t, track }: Props) {
 
 /* ---------------- Vinyl: a spinning record with the line wrapped around it ---------------- */
 function ArcText({ line, t, id, d, size, dim }: { line: Line; t: number; id: string; d: string; size: number; dim?: boolean }) {
+  // Text longer than its path is silently cut at both ends, so shrink it until it fits.
+  const textRef = useRef<SVGTextElement>(null)
+  useLayoutEffect(() => {
+    const el = textRef.current
+    const path = el?.previousElementSibling as SVGPathElement | null
+    if (!el || !path) return
+    el.style.fontSize = `${size}px`
+    const over = el.getComputedTextLength() / (path.getTotalLength() * 0.97)
+    if (over > 1) el.style.fontSize = `${size / over}px`
+  }, [line, size])
   return (
     <>
       <path id={id} d={d} fill="none" />
-      <text className={`arc-text ${dim ? 'dim' : ''}`} style={{ fontSize: size }}>
+      <text ref={textRef} className={`arc-text ${dim ? 'dim' : ''}`}>
         <textPath href={`#${id}`} startOffset="50%" textAnchor="middle">
           {line.words.map((w, i) => {
             const p = dim ? 0 : wordProgress(w, t)
@@ -97,7 +110,13 @@ export function VinylLyrics({ lines, t, track }: Props) {
             <stop offset="0%" stopColor="#111" />
             <stop offset="100%" stopColor="#050505" />
           </radialGradient>
+          <radialGradient id="disc-shadow" cx="50%" cy="50%" r="50%">
+            <stop offset="72%" stopColor="#000" stopOpacity=".6" />
+            <stop offset="100%" stopColor="#000" stopOpacity="0" />
+          </radialGradient>
         </defs>
+        {/* Drawn once under the record: a filter on the spinning part is redrawn every frame and turns with it. */}
+        <circle cx="500" cy="530" r="380" fill="url(#disc-shadow)" />
         <g className="disc">
           <circle cx="500" cy="500" r="300" fill="url(#grooves)" />
           {Array.from({ length: 26 }, (_, i) => (
@@ -128,10 +147,11 @@ export function GlitchLyrics({ lines, t }: Props) {
   const active = activeLineIndex(lines, t)
   const line = lines[active]
   const next = nextText(lines, active)
+  const fitRef = useFit<HTMLDivElement>([active, lines])
   return (
-    <div className="lyrics style-glitch">
+    <div className="lyrics style-glitch" ref={fitRef}>
       <div className="scanlines" />
-      <div className="glitch-line" key={active}>
+      <div className="glitch-line" dir="auto" key={active}>
         {line?.text
           ? line.words.map((w, i) => {
               const p = wordProgress(w, t)
@@ -143,7 +163,7 @@ export function GlitchLyrics({ lines, t }: Props) {
             })
           : <span className="gw sung blink">▮</span>}
       </div>
-      {next && <div className="glitch-next">&gt; {next.text}</div>}
+      {next && <div className="glitch-next">&gt; <bdi>{next.text}</bdi></div>}
     </div>
   )
 }
@@ -161,9 +181,9 @@ export function CinemaLyrics({ lines, t, track }: Props) {
       </div>
       <div className="frame">
         <div className="subs">
-          {prev && t - (line?.start ?? 0) < 0.5 && <div className="sub-line prev">{prev.text}</div>}
+          {prev && t - (line?.start ?? 0) < 0.5 && <div className="sub-line prev" dir="auto">{prev.text}</div>}
           {line?.text && (
-            <div className="sub-line" key={active}>
+            <div className="sub-line" dir="auto" key={active}>
               {line.words.map((w, i) => {
                 const p = wordProgress(w, t)
                 return (
@@ -190,19 +210,20 @@ export function WaveLyrics({ lines, t }: Props) {
   const active = activeLineIndex(lines, t)
   const line = lines[active]
   const next = nextText(lines, active)
+  const fitRef = useFit<HTMLDivElement>([active, lines])
   let k = 0
   return (
-    <div className="lyrics style-wave">
-      <div className="wave-line" key={active}>
+    <div className="lyrics style-wave" ref={fitRef}>
+      <div className="wave-line" dir="auto" key={active}>
         {line?.text
           ? line.words.map((w, i) => {
               const p = wordProgress(w, t)
               const near = p > 0 && p < 1 ? 1 : p >= 1 ? 0.35 : 0.2
               return (
                 <span key={i} className={`ww ${p >= 1 ? 'sung' : p > 0 ? 'now' : ''}`}>
-                  {w.text.split('').map((ch, j) => {
+                  {letters(w.text).map((ch, j, all) => {
                     const idx = k++
-                    const lit = p * w.text.length > j
+                    const lit = p * all.length > j
                     const y = Math.sin(t * 4.2 - idx * 0.42) * 0.16 * near
                     return (
                       <span key={j} className={`wl ${lit ? 'lit' : ''}`} style={{ transform: `translateY(${y}em) rotate(${y * 30}deg)` }}>
@@ -215,7 +236,7 @@ export function WaveLyrics({ lines, t }: Props) {
             })
           : '♪'}
       </div>
-      {next && <div className="wave-next">{next.text}</div>}
+      {next && <div className="wave-next" dir="auto">{next.text}</div>}
     </div>
   )
 }
