@@ -40,6 +40,12 @@ export function parseLrc(lrc: string, durationSec?: number): Line[] {
     for (const start of stamps) raw.push({ start, text: rest.trim() })
   }
   raw.sort((a, b) => a.start - b.start)
+  // Lines that start together (a lead and its backing vocal) are shown as one, or the first would never be seen.
+  for (let i = raw.length - 1; i > 0; i--)
+    if (raw[i].text && raw[i - 1].text && raw[i].start === raw[i - 1].start && raw[i].text !== raw[i - 1].text) {
+      raw[i - 1].text += ' ' + raw[i].text
+      raw.splice(i, 1)
+    }
 
   const spans = raw.map(({ start, text }, i) => ({
     raw: text,
@@ -49,7 +55,8 @@ export function parseLrc(lrc: string, durationSec?: number): Line[] {
   }))
   const estimated = estimateSong(spans)
   return spans.map(({ raw: text, ...span }, i) => {
-    const words = (text.includes('<') && enhancedWords(text, span.start, span.end)) || estimated[i]
+    const tagged = text.search(WORD_TAG) >= 0 ? enhancedWords(text, span.start, span.end) : []
+    const words = tagged.length ? tagged : estimated[i]
     return { ...span, singEnd: words.length ? Math.min(span.end, words[words.length - 1].end) : span.start, words }
   })
 }
@@ -132,6 +139,10 @@ const PACE_CAP = 0.6
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 
+// Chinese, Japanese and Thai don't put spaces between words, so each character is timed on its own.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u
+const splitUnits = (word: string) => (UNSPACED.test(word) ? (word.match(/[A-Za-z\u00c0-\u024f0-9']+|\P{M}\p{M}*/gu) ?? [word]) : [word])
+
 interface Untimed {
   text: string
   start: number
@@ -141,9 +152,10 @@ interface Untimed {
 /** Estimates word times for every line, using the pace of the whole song. */
 export function estimateSong(lines: Untimed[]): Word[][] {
   const info = lines.map((l) => {
-    const words = l.text ? l.text.split(' ') : []
-    const weights = words.map(wordWeight)
-    return { words, weights, total: weights.reduce((a, b) => a + b, 0), gap: l.end - l.start, key: l.text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '') }
+    // A trailing space marks the end of a word, as in timed lyrics.
+    const units = l.text ? l.text.split(' ').flatMap((w) => splitUnits(w).map((u, i, all) => (i === all.length - 1 ? u + ' ' : u))) : []
+    const weights = units.map((u) => wordWeight(u.trim()))
+    return { units, weights, total: weights.reduce((a, b) => a + b, 0), gap: l.end - l.start, key: l.text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '') }
   })
   // The song's pace, in seconds per unit of weight. A line's gap includes any pause after it, so the
   // tighter lines show the real pace better than the average.
@@ -154,8 +166,8 @@ export function estimateSong(lines: Untimed[]): Word[][] {
   const tightest = new Map<string, number>()
   for (const x of info) if (x.gap > 0.1) tightest.set(x.key, Math.min(tightest.get(x.key) ?? Infinity, x.gap))
 
-  return info.map(({ words, weights, total, gap, key }, i) => {
-    if (!words.length) return []
+  return info.map(({ units, weights, total, gap, key }, i) => {
+    if (!units.length) return []
     const start = lines[i].start
     const room = Math.max(0, gap)
     const last = weights[weights.length - 1]
@@ -167,34 +179,35 @@ export function estimateSong(lines: Untimed[]): Word[][] {
     const lead = Math.min(pace * stretch * (total - last), room * 0.97)
     const unit = total > last ? lead / (total - last) : pace
     let t = start
-    return words.map((text, j) => {
-      const final = j === words.length - 1
-      // Singers hold the last word of a line.
-      const end = final ? Math.min(start + room, t + unit * last * 1.6) : t + unit * weights[j]
-      const word = { text, start: t, end }
-      t = end
-      return word
-    })
+    return joinParts(
+      units.map((text, j) => {
+        // Singers hold the last word of a line.
+        const end = j === units.length - 1 ? Math.min(start + room, t + unit * last * 1.6) : t + unit * weights[j]
+        const part = { text, start: t, end }
+        t = end
+        return part
+      })
+    )
   })
 }
 
+/** Words of an enhanced LRC line. A tag starts the text after it and ends the text before it. */
 function enhancedWords(text: string, lineStart: number, lineEnd: number): Word[] {
-  const out: Word[] = []
   const pieces = text.split(WORD_TAG) // [before, m, s, piece, m, s, piece, ...]
-  let lead = pieces[0].trim()
+  const parts: TimedPart[] = pieces[0].trim() ? [{ text: pieces[0], start: lineStart, end: lineStart }] : []
+  let open = parts.length > 0
   for (let i = 1; i < pieces.length; i += 3) {
     const at = toSec(pieces[i], pieces[i + 1])
     const chunk = pieces[i + 2] ?? ''
-    if (out.length) out[out.length - 1].end = at
-    for (const w of (lead + ' ' + chunk).trim().split(/\s+/).filter(Boolean)) out.push({ text: w, start: at, end: at })
-    lead = ''
+    const prev = parts[parts.length - 1]
+    if (prev && open) prev.end = Math.max(prev.start, at)
+    open = !!chunk.trim()
+    if (open) parts.push({ text: chunk, start: at, end: at })
+    else if (prev) prev.text += chunk
   }
-  if (lead) out.unshift({ text: lead, start: lineStart, end: out[0]?.start ?? lineEnd })
-  // Words that shared a tag split its time; the final word ends at the next tag or line end.
-  const last = out[out.length - 1]
-  if (last && last.end <= last.start) last.end = Math.min(lineEnd, last.start + 1)
-  for (let i = 0; i < out.length; i++) if (out[i].end <= out[i].start) out[i].end = out[i + 1]?.start ?? out[i].start + 0.3
-  return out.filter((w) => w.text)
+  const last = parts[parts.length - 1]
+  if (last && open) last.end = Math.max(last.start, Math.min(lineEnd, last.start + 1))
+  return joinParts(parts)
 }
 
 /** Index of the line being sung at time t, or -1 before the first line. */
