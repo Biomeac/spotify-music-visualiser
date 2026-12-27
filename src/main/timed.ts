@@ -138,6 +138,9 @@ function loadIndex(): Promise<Index> {
   return index
 }
 
+/** Starts loading the title index early, so the first song doesn't wait for it. */
+export const warmIndex = () => void loadIndex().catch(() => {})
+
 /**
  * The same song under another Spotify id (single, album and deluxe releases each have their own).
  * Only used when its line times agree with the lyrics already found for the track that is playing.

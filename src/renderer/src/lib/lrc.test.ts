@@ -82,3 +82,14 @@ test('enhanced tags: syllables join into words and rests are kept', () => {
   assert.deepEqual(a.words.map((w) => [w.text, w.start, w.end]), [['beautiful', 10, 11.5], ['day', 11.5, 12.5]])
   assert.deepEqual(b.words.map((w) => [w.text, w.start, w.end]), [['one', 20, 20.5], ['two', 22, 22.5]])
 })
+
+test('overlapping singers: every word is on screen when it is sung', () => {
+  const line = (...at: number[]) => ({ start: at[0], end: at[at.length - 1] + 0.4, parts: at.map((t) => ({ text: `w${t} `, start: t, end: t + 0.4 })) })
+  const seen = (...timed: ReturnType<typeof line>[]) => {
+    const lines = linesFromTimed(timed)
+    assert.ok(lines.every((l) => l.words.every((w) => w.start <= l.end)))
+    return lines.map((l) => l.text)
+  }
+  assert.deepEqual(seen(line(1, 2, 3.2), line(3, 4)), ['w1 w2 w3.2', 'w3 w4'])
+  assert.deepEqual(seen(line(1, 2, 3, 4), line(2.5, 5)), ['w1 w2 w3 w4 w2.5 w5'])
+})

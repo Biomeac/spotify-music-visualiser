@@ -1,5 +1,5 @@
 import type { LyricsResult, TimedLine, Track } from '../shared'
-import { amllById, amllByName, bestLyricsfile, lineDistance } from './timed'
+import { amllById, amllByName, bestLyricsfile, lineDistance, warmIndex } from './timed'
 
 // LRCLIB (https://lrclib.net): free, open, no API key, timestamped (LRC) lyrics.
 const BASE = 'https://lrclib.net/api'
@@ -31,7 +31,13 @@ function toResult(trackId: string, r: LrclibRecord | null): LyricsResult {
 const clean = (s: string) => s.replace(/\s+-\s+.*$/, '').replace(/\s*[([].*?(feat|with|remaster|version|edit|live|mono|stereo).*?[)\]]/gi, '').trim()
 
 async function getJson<T>(url: string): Promise<T | null> {
-  const res = await fetch(url, { headers: HEADERS })
+  const load = () => fetch(url, { headers: HEADERS })
+  // LRCLIB drops a request now and then, so try a second time before giving up on the song.
+  let res = await load().catch(() => null)
+  if (!res || res.status >= 500) {
+    await new Promise((r) => setTimeout(r, 400))
+    res = await load()
+  }
   if (res.status === 404) return null
   if (!res.ok) throw new Error(`LRCLIB ${res.status}`)
   return (await res.json()) as T
@@ -61,18 +67,16 @@ async function lookup(track: Track): Promise<LyricsResult> {
       return null
     })
 
+  warmIndex()
   const [byId, lrclib] = await Promise.all([optional(amllById(track)), fromLrclib(track)])
   const { result, wordTimed } = lrclib
 
-  // An exact Spotify id is trusted unless the line times show it was timed to a different version.
-  const usable = byId && (!result.synced || (lineDistance(byId, result.synced) ?? 0) < 1.5) ? byId : null
-  let timed: TimedLine[] | null = usable
-  let source = 'AMLL TTML DB'
-  if (!timed && wordTimed) {
-    timed = wordTimed
-    source = 'LRCLIB'
-  }
+  // Hand-timed lyrics first, as LRCLIB's word times vary in quality. An exact Spotify id is trusted unless
+  // the line times show it was timed to a different version.
+  let timed: TimedLine[] | null = byId && (!result.synced || (lineDistance(byId, result.synced) ?? 0) < 1.5) ? byId : null
   if (!timed && result.synced) timed = await optional(amllByName(track, result.synced))
+  const source = timed ? 'AMLL TTML DB' : 'LRCLIB'
+  timed ??= wordTimed
 
   const final: LyricsResult = timed ? { ...result, status: 'found', source, timed } : result
   if (final.status !== 'error' && complete) cache.set(track.id, final)

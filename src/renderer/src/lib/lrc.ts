@@ -65,7 +65,8 @@ export function parseLrc(lrc: string, durationSec?: number): Line[] {
 const BREAK = 5
 
 /** Lines for the views from real word timings. */
-export function linesFromTimed(timed: TimedLine[], durationSec?: number): Line[] {
+export function linesFromTimed(source: TimedLine[], durationSec?: number): Line[] {
+  const timed = untangle(source)
   const lines: Line[] = []
   timed.forEach((l, i) => {
     const words = joinParts(l.parts)
@@ -77,6 +78,37 @@ export function linesFromTimed(timed: TimedLine[], durationSec?: number): Line[]
     if (pause) lines.push({ start: l.end + 0.5, end: next, singEnd: l.end + 0.5, text: '', words: [] })
   })
   return lines
+}
+
+/** The next line can wait this long for the current one to finish. */
+const MAX_WAIT = 0.5
+
+/**
+ * Only one line is shown at a time, so when singers overlap, words sung after the next line starts would
+ * never light up. A small overlap holds the next line back a moment; a big one shows both lines together.
+ */
+function untangle(source: TimedLine[]): TimedLine[] {
+  const out: TimedLine[] = []
+  let joined = false
+  for (const line of source) {
+    const prev = out[out.length - 1]
+    const lastWord = prev ? Math.max(...prev.parts.map((p) => p.start)) : -Infinity
+    if (!prev || lastWord < line.start) {
+      // The previous line may itself have been held back past this one's start.
+      out.push(prev && line.start < prev.start ? { ...line, start: prev.start } : line)
+      joined = false
+    } else if (joined || lastWord < line.start + MAX_WAIT - 0.1) {
+      // Never more than two lines at once, however long the singers keep overlapping.
+      const start = Math.max(prev.start, Math.min(prev.end, line.start + MAX_WAIT))
+      out.push({ ...line, start, end: Math.max(start, line.end) })
+      joined = false
+    } else {
+      const parts = prev.parts.map((p, i) => (i === prev.parts.length - 1 ? { ...p, text: p.text.trimEnd() + ' ' } : p))
+      out[out.length - 1] = { start: prev.start, end: Math.max(prev.end, line.end), parts: [...parts, ...line.parts] }
+      joined = true
+    }
+  }
+  return out
 }
 
 /** Joins timed syllables into words. Text with no spaces (Chinese, Japanese) stays one word that fills character by character. */
@@ -173,7 +205,7 @@ export function estimateSong(lines: Untimed[]): Word[][] {
     const last = weights[weights.length - 1]
     const slack = Math.log(Math.max(0.1, tightest.get(key) ?? room) / total / pace)
     const stretch = Math.exp(
-      -0.478 + 0.799 * clamp(slack, -1, 0) + 0.653 * clamp(slack, 0, 0.4) + 0.463 * clamp(slack - 0.4, 0, 0.6) - 0.061 * clamp(slack - 1, 0, 3) + 0.059 * Math.log(total) - 0.185 * Math.log(pace)
+      -0.53 + 0.799 * clamp(slack, -1, 0) + 0.653 * clamp(slack, 0, 0.4) + 0.463 * clamp(slack - 0.4, 0, 0.6) - 0.061 * clamp(slack - 1, 0, 3) + 0.059 * Math.log(total) - 0.185 * Math.log(pace)
     )
     // Seconds from the start of the line to the start of its last word.
     const lead = Math.min(pace * stretch * (total - last), room * 0.97)
