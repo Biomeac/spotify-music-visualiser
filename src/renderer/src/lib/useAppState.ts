@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { setClockOffset, syncClock } from './clock'
 import { DEFAULT_BACKGROUND, DEFAULT_MESSAGES, DEFAULT_TEXT, DEFAULT_UI, type AuthStatus, type LyricsResult, type PlaybackState, type Settings } from '../../../shared'
-import { parseLrc, type Line } from './lrc'
+import { linesFromTimed, parseLrc, type Line } from './lrc'
 
 export interface AppState {
   ready: boolean
@@ -44,10 +44,12 @@ export function useAppState(): AppState {
     return () => offs.forEach((off) => off())
   }, [])
 
-  const lines = useMemo(
-    () => (lyrics?.synced && lyrics.trackId === playback.track?.id ? parseLrc(lyrics.synced, (playback.track?.durationMs ?? 0) / 1000) : []),
-    [lyrics, playback.track?.id, playback.track?.durationMs]
-  )
+  const lines = useMemo(() => {
+    if (!lyrics || lyrics.trackId !== playback.track?.id) return []
+    const duration = (playback.track?.durationMs ?? 0) / 1000
+    if (lyrics.timed?.length) return linesFromTimed(lyrics.timed, duration)
+    return lyrics.synced ? parseLrc(lyrics.synced, duration) : []
+  }, [lyrics, playback.track?.id, playback.track?.durationMs])
 
   // Global offset plus any offset remembered for this song.
   const trackOffset = (playback.track && settings?.trackOffsets[playback.track.id]) || 0

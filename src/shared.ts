@@ -23,12 +23,27 @@ export interface PlaybackState {
   outputName?: string | null
 }
 
+/** A word, or a piece of one, with the exact time it is sung (seconds). Spaces in the text separate words. */
+export interface TimedPart {
+  text: string
+  start: number
+  end: number
+}
+
+export interface TimedLine {
+  start: number
+  end: number
+  parts: TimedPart[]
+}
+
 export interface LyricsResult {
   trackId: string
   status: 'loading' | 'found' | 'plain-only' | 'instrumental' | 'not-found' | 'error'
   synced: string | null
   plain: string | null
   source: string
+  /** Real word-by-word timings, when a source has them. Used instead of `synced`. */
+  timed?: TimedLine[] | null
 }
 
 export type LyricStyle =
