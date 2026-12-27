@@ -38,6 +38,8 @@ const setStatus = (s: AudioStatus) => {
 let stream: MediaStream | null = null
 let ctx: AudioContext | null = null
 let raf = 0
+/** Changes on every start and stop, so a permission prompt answered after switching off is ignored. */
+let session = 0
 
 export function useAudioStatus(): AudioStatus {
   const [s, setS] = useState(status)
@@ -51,8 +53,14 @@ export function useAudioStatus(): AudioStatus {
 export async function startAudio(): Promise<AudioStatus> {
   if (status === 'on' || status === 'starting') return status
   setStatus('starting')
+  const mine = ++session
   try {
-    stream = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: { width: 16, height: 16, frameRate: 1 } })
+    const captured = await navigator.mediaDevices.getDisplayMedia({ audio: true, video: { width: 16, height: 16, frameRate: 1 } })
+    if (mine !== session) {
+      captured.getTracks().forEach((t) => t.stop())
+      return status
+    }
+    stream = captured
     // Only the sound is used; the screen picture is switched off straight away.
     stream.getVideoTracks().forEach((t) => (t.enabled = false))
     const track = stream.getAudioTracks()[0]
@@ -74,6 +82,7 @@ export async function startAudio(): Promise<AudioStatus> {
     loop(an, ctx.sampleRate)
     setStatus('on')
   } catch (e) {
+    if (mine !== session) return status
     stopAudio()
     setStatus(/denied|permission|NotAllowed/i.test(String(e)) ? 'denied' : 'error')
   }
@@ -81,6 +90,7 @@ export async function startAudio(): Promise<AudioStatus> {
 }
 
 export function stopAudio() {
+  session++
   cancelAnimationFrame(raf)
   stream?.getTracks().forEach((t) => t.stop())
   stream = null
@@ -97,7 +107,8 @@ function loop(an: AnalyserNode, rate: number) {
   const hz = rate / an.fftSize
   const bin = (f: number) => Math.max(1, Math.min(bins.length - 1, Math.round(f / hz)))
   // Running peaks for automatic gain, and a short history of bass for beat detection.
-  const peak = { bass: 0.2, mid: 0.2, high: 0.2, band: new Float32Array(64).fill(0.2) }
+  // They start at the floor: starting high left quiet bands flat for the first 30 seconds or more.
+  const peak = { bass: 1e-5, mid: 1e-5, high: 1e-5, band: new Float32Array(64).fill(1e-5) }
   const history: number[] = []
   let lastBeat = 0
   let silentFrames = 0

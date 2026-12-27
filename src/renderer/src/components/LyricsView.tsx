@@ -4,6 +4,7 @@ import { DEFAULT_MESSAGES, type LyricStyle, type MessagesSettings, type Track } 
 import MessagesView from './MessagesView'
 import { CinemaLyrics, GlitchLyrics, PosterLyrics, VinylLyrics, WaveLyrics } from './MoreStyles'
 import { BounceLyrics, KineticLyrics, NeonLyrics, TypewriterLyrics } from './AnimatedStyles'
+import { useFit } from '../lib/useFit'
 import { activeLineIndex, wordProgress, type Line } from '../lib/lrc'
 
 interface Props {
@@ -33,7 +34,7 @@ export function LineWords({ line, t }: { line: Line; t: number }) {
 
 const StaticLine = memo(function StaticLine({ text, state, start, onSeek }: { text: string; state: string; start: number; onSeek?: (s: number) => void }) {
   return (
-    <div className={`line ${state}`} onClick={onSeek ? () => onSeek(start) : undefined}>
+    <div className={`line ${state}`} dir="auto" onClick={onSeek ? () => onSeek(start) : undefined}>
       {text || '♪'}
     </div>
   )
@@ -59,8 +60,15 @@ function ScrollingLyrics({ lines, t, style, onSeek }: Props) {
   useLayoutEffect(() => {
     const list = listRef.current
     if (!list) return
-    const el = list.children[Math.max(0, active)] as HTMLElement | undefined
-    if (el) setOffset(-(el.offsetTop + el.offsetHeight / 2))
+    const centre = () => {
+      const el = list.children[Math.max(0, active)] as HTMLElement | undefined
+      if (el) setOffset(-(el.offsetTop + el.offsetHeight / 2))
+    }
+    centre()
+    // Lines wrap differently after a window or text size change, so find the active one again.
+    const ro = new ResizeObserver(centre)
+    ro.observe(list)
+    return () => ro.disconnect()
   }, [active, lines])
 
   return (
@@ -73,7 +81,7 @@ function ScrollingLyrics({ lines, t, style, onSeek }: Props) {
           let inner
           if (i === active && line.text)
             inner = (
-              <div className="line active">
+              <div className="line active" dir="auto">
                 <LineWords line={line} t={t} />
               </div>
             )
@@ -103,6 +111,7 @@ function FocusLyrics({ lines, t }: Props) {
   const active = activeLineIndex(lines, t)
   const line = lines[active]
   const next = lines[active + 1]
+  const fitRef = useFit<HTMLDivElement>([active, lines])
   if (!line || !line.text) {
     const upcoming = lines[active + 1]
     return (
@@ -112,11 +121,11 @@ function FocusLyrics({ lines, t }: Props) {
     )
   }
   return (
-    <div className="lyrics style-focus">
-      <div className="focus-line" key={active}>
+    <div className="lyrics style-focus" ref={fitRef}>
+      <div className="focus-line" dir="auto" key={active}>
         <LineWords line={line} t={t} />
       </div>
-      {next?.text && <div className="focus-next">{next.text}</div>}
+      {next?.text && <div className="focus-next" dir="auto">{next.text}</div>}
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { audio } from '../lib/audio'
-import { useEffect, useRef, type CSSProperties } from 'react'
+import { useEffect, useRef, type CSSProperties, type ReactNode } from 'react'
 import type { BackgroundSettings } from '../../../shared'
 import { DITHER, FLUID, LAVA, NEBULA, PULSE, SYNTH, TUNNEL } from '../lib/shaders'
 
@@ -40,9 +40,12 @@ function useCanvas(
       const dpr = Math.min(window.devicePixelRatio || 1, 2)
       const w = canvas.clientWidth
       const h = canvas.clientHeight
-      if (canvas.width !== w * dpr || canvas.height !== h * dpr) {
-        canvas.width = w * dpr
-        canvas.height = h * dpr
+      // Whole pixels: a fraction never matches, which would clear and rebuild the canvas every frame.
+      const pw = Math.round(w * dpr)
+      const ph = Math.round(h * dpr)
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw
+        canvas.height = ph
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const dt = Math.min(0.05, (now - last) / 1000) * live.current.speed * (live.current.playing ? 1 : 0.35)
@@ -231,25 +234,40 @@ function ShaderBG({ frag, colors, beat, speed, playing, reactive, scale = 0.5 }:
       if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(sh))
       return sh
     }
-    const prog = gl.createProgram()!
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT))
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, frag))
-    gl.linkProgram(prog)
-    gl.useProgram(prog)
-    const buf = gl.createBuffer()
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf)
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
-    const loc = gl.getAttribLocation(prog, 'a')
-    gl.enableVertexAttribArray(loc)
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
-    const u = (n: string) => gl.getUniformLocation(prog, n)
-    const [uTime, uRes, uC1, uC2, uC3, uPulse, uBass, uMid, uHigh, uBeatAge] = ['u_time', 'u_res', 'u_c1', 'u_c2', 'u_c3', 'u_pulse', 'u_bass', 'u_mid', 'u_high', 'u_beatAge'].map(u)
+    let u: Record<string, WebGLUniformLocation | null> = {}
+    const build = () => {
+      const prog = gl.createProgram()!
+      gl.attachShader(prog, compile(gl.VERTEX_SHADER, VERT))
+      gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, frag))
+      gl.linkProgram(prog)
+      gl.useProgram(prog)
+      const buf = gl.createBuffer()
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf)
+      gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
+      const loc = gl.getAttribLocation(prog, 'a')
+      gl.enableVertexAttribArray(loc)
+      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0)
+      gl.viewport(0, 0, canvas.width, canvas.height)
+      u = Object.fromEntries(['time', 'res', 'c1', 'c2', 'c3', 'pulse', 'bass', 'mid', 'high', 'beatAge'].map((n) => [n, gl.getUniformLocation(prog, `u_${n}`)]))
+    }
+    build()
     let seenBeats = audio.beats
     let lastBeatAt = -10
     let lastKick = 0
+    let raf = 0
+    // The graphics card can drop everything (sleep, switching GPUs). Rebuild when it comes back.
+    const onLost = (e: Event) => {
+      e.preventDefault()
+      cancelAnimationFrame(raf)
+    }
+    const onRestored = () => {
+      build()
+      raf = requestAnimationFrame(frame)
+    }
+    canvas.addEventListener('webglcontextlost', onLost)
+    canvas.addEventListener('webglcontextrestored', onRestored)
     // Colours ease towards the new palette when the song changes.
     const cur = live.current.colors.map(hexToRgb).map((c) => c.map((v) => v / 255))
-    let raf = 0
     let last = performance.now()
     let time = Math.random() * 100
     const frame = (now: number) => {
@@ -276,21 +294,25 @@ function ShaderBG({ frag, colors, beat, speed, playing, reactive, scale = 0.5 }:
         cur[i] = cur[i].map((v, j) => v + (target[j] - v) * Math.min(1, dt * 2))
       })
       kick.current *= Math.pow(0.05, dt)
-      gl.uniform1f(uTime, time)
-      gl.uniform2f(uRes, w, h)
-      gl.uniform3fv(uC1, cur[0])
-      gl.uniform3fv(uC2, cur[1])
-      gl.uniform3fv(uC3, cur[2])
-      gl.uniform1f(uPulse, Math.max(kick.current, audio.active ? audio.beat : 0))
-      gl.uniform1f(uBass, audio.active ? audio.bass : 0)
-      gl.uniform1f(uMid, audio.active ? audio.mid : 0)
-      gl.uniform1f(uHigh, audio.active ? audio.high : 0)
-      gl.uniform1f(uBeatAge, now / 1000 - lastBeatAt)
+      gl.uniform1f(u.time, time)
+      gl.uniform2f(u.res, w, h)
+      gl.uniform3fv(u.c1, cur[0])
+      gl.uniform3fv(u.c2, cur[1])
+      gl.uniform3fv(u.c3, cur[2])
+      gl.uniform1f(u.pulse, Math.max(kick.current, audio.active ? audio.beat : 0))
+      gl.uniform1f(u.bass, audio.active ? audio.bass : 0)
+      gl.uniform1f(u.mid, audio.active ? audio.mid : 0)
+      gl.uniform1f(u.high, audio.active ? audio.high : 0)
+      gl.uniform1f(u.beatAge, now / 1000 - lastBeatAt)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       raf = requestAnimationFrame(frame)
     }
     raf = requestAnimationFrame(frame)
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      cancelAnimationFrame(raf)
+      canvas.removeEventListener('webglcontextlost', onLost)
+      canvas.removeEventListener('webglcontextrestored', onRestored)
+    }
   }, [frag, scale])
   return <canvas ref={ref} className="bg-canvas shader" />
 }
@@ -439,7 +461,7 @@ function Halftone({ colors, artUrl, beat, speed, playing, reactive }: { colors: 
       const px = pixels.current
       const size = Math.max(w, h) * zoom
       for (let y = step / 2; y < h; y += step)
-        for (let x = step / 2 + ((y / step) % 2 ? step / 2 : 0); x < w; x += step) {
+        for (let x = step / 2 + (Math.floor(y / step) % 2 ? step / 2 : 0); x < w; x += step) {
           let r: number, g: number, b: number
           if (px) {
             const u = Math.min(px.n - 1, Math.max(0, Math.floor(((x - w / 2) / size + panX) * px.n)))
@@ -591,6 +613,57 @@ function Skyline({ colors, beat, speed, playing, reactive }: { colors: string[];
   return <canvas ref={ref} className="bg-canvas" />
 }
 
+/** Lets the CSS backgrounds (Aurora, Album art, Solid) move with live music, like the canvas ones do. */
+function MusicMotion({ on, children }: { on: boolean; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!on || !el) return
+    let raf = 0
+    const frame = () => {
+      el.style.transform = audio.active ? `scale(${1 + audio.beat * 0.05 + audio.bass * 0.03})` : ''
+      el.style.opacity = audio.active ? String(0.7 + 0.3 * Math.max(audio.beat, audio.bass * 0.7)) : ''
+      raf = requestAnimationFrame(frame)
+    }
+    raf = requestAnimationFrame(frame)
+    return () => {
+      cancelAnimationFrame(raf)
+      el.style.transform = el.style.opacity = ''
+    }
+  }, [on])
+  return (
+    <div className="bg-motion" ref={ref}>
+      {children}
+    </div>
+  )
+}
+
+/** Drifting glows that swell on each lyric line, without restarting their drift. */
+function Aurora({ beat, reactive }: { beat: number; reactive: boolean }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!reactive) return
+    ref.current?.animate(
+      [
+        { transform: 'scale(1)', filter: 'brightness(1)' },
+        { transform: 'scale(1.07)', filter: 'brightness(1.35)', offset: 0.18 },
+        { transform: 'scale(1)', filter: 'brightness(1)' }
+      ],
+      { duration: 1100, easing: 'cubic-bezier(.2,.8,.2,1)' }
+    )
+  }, [beat, reactive])
+  return (
+    <div className="aurora">
+      <div className="aurora-pulse" ref={ref}>
+        <i className="b1" />
+        <i className="b2" />
+        <i className="b3" />
+        <i className="b4" />
+      </div>
+    </div>
+  )
+}
+
 export default function Background({ bg, colors, artUrl, beat, playing }: Props) {
   const pal = bg.colorSource === 'custom' ? bg.colors : colors
   const style = {
@@ -606,24 +679,19 @@ export default function Background({ bg, colors, artUrl, beat, playing }: Props)
   const common = { colors: pal, beat, speed: bg.speed, playing, reactive: bg.reactive }
   return (
     <div className={`background bg-${bg.kind}`} style={style}>
-      {bg.kind === 'album' && artUrl && (
-        <div className="bg-album" key={artUrl}>
-          <img src={artUrl} alt="" />
-        </div>
-      )}
-      {bg.kind === 'aurora' && (
-        <div className="aurora">
-          <div className={`aurora-pulse ${bg.reactive ? '' : 'still'}`} key={bg.reactive ? beat : 0}>
-            <i className="b1" />
-            <i className="b2" />
-            <i className="b3" />
-            <i className="b4" />
-          </div>
-        </div>
+      {(bg.kind === 'album' || bg.kind === 'aurora' || bg.kind === 'solid') && (
+        <MusicMotion on={bg.music}>
+          {bg.kind === 'album' && artUrl && (
+            <div className="bg-album" key={artUrl}>
+              <img src={artUrl} alt="" />
+            </div>
+          )}
+          {bg.kind === 'aurora' && <Aurora beat={beat} reactive={bg.reactive} />}
+          {bg.kind === 'solid' && <div className="bg-solid" />}
+        </MusicMotion>
       )}
       {bg.kind === 'particles' && <Particles colors={pal} beat={beat} speed={bg.speed} playing={playing} reactive={bg.reactive} />}
       {bg.kind === 'waves' && <Waves colors={pal} beat={beat} speed={bg.speed} playing={playing} reactive={bg.reactive} />}
-      {bg.kind === 'solid' && <div className="bg-solid" />}
       {bg.kind === 'fluid' && <ShaderBG frag={FLUID} {...common} scale={0.35} />}
       {bg.kind === 'dither' && <ShaderBG frag={DITHER} {...common} scale={1} />}
       {bg.kind === 'lava' && <ShaderBG frag={LAVA} {...common} scale={0.5} />}

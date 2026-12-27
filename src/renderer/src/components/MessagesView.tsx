@@ -3,6 +3,7 @@ import type { MessagesSettings, Track } from '../../../shared'
 import { activeLineIndex, wordProgress, type Line } from '../lib/lrc'
 import { applyLiveTyping, toThread, type ScreenEffect, type TextItem, type ThreadItem, type VoiceItem } from '../lib/threads'
 import { hash } from '../lib/hash'
+import { typedPart } from '../lib/text'
 import { ArrowUp, ChevronLeft, ChevronRight, Delete, Mic, Pause, Play, Plus, Smile, Video, ArrowBigUp } from 'lucide-react'
 
 const VISIBLE = 11
@@ -241,11 +242,11 @@ const Message = memo(function Message({ it, clock, live, sameAsPrev, tail, group
   }
   const fxClass = it.kind === 'text' && effects ? `fx-${it.effect}` : ''
   return (
-    <div data-id={it.id} className={`msg ${it.side} ${sameAsPrev ? '' : 'group-start'}`}>
+    <div data-id={it.id} className={`msg ${it.side} ${sameAsPrev ? '' : 'group-start'} ${it.kind === 'text' && it.reaction ? 'has-tapback' : ''}`}>
       {showName && <div className="sender-name">{it.sender.name}</div>}
       <div className="msg-row">
         {group && it.side === 'in' && <span className="avatar-slot">{showAvatar && <Avatar name={it.sender.name} color={it.sender.color} size={26} />}</span>}
-        <div className={`bubble ${it.side} ${tail ? 'tail' : ''} ${it.kind} ${fxClass} ${live ? 'live' : ''} ${settled ? 'settled' : ''}`}>
+        <div className={`bubble ${it.side} ${tail ? 'tail' : ''} ${it.kind} ${fxClass} ${live ? 'live' : ''} ${settled ? 'settled' : ''}`} dir="auto">
           {bubble}
           {tail && <Tail side={it.side} />}
         </div>
@@ -295,8 +296,8 @@ export default function MessagesView({ lines, t, track, settings }: { lines: Lin
   let typed = ''
   if (composing)
     composing.line.words.forEach((w, i) => {
-      const n = Math.ceil(wordProgress(w, t) * w.text.length)
-      if (n > 0) typed += (i ? ' ' : '') + w.text.slice(0, n)
+      const part = typedPart(w.text, wordProgress(w, t))
+      if (part) typed += (i ? ' ' : '') + part
     })
 
   // Effects: newest screen effect within 3.6s of arriving; slams shake the phone.
@@ -378,7 +379,7 @@ export default function MessagesView({ lines, t, track, settings }: { lines: Lin
     settings.liveTyping &&
     // Stay up through a back-and-forth instead of bouncing between every line.
     (!!composing ||
-      (!!lastOut && t - lastOut.appearAt < 2.5) ||
+      (lastOut?.kind === 'text' && t - lastOut.appearAt < 2.5) ||
       pending.some((it) => it.side === 'out' && it.kind === 'text' && it.typeFrom - t < 1.2))
   const pressed = composing && typed ? typed[typed.length - 1] : ''
   const unread = (hash(track?.id ?? 'x') * 40 + 3) | 0

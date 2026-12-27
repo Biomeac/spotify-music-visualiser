@@ -14,6 +14,7 @@ const api = {
     ipcRenderer.invoke('init'),
   setSettings: (patch: Partial<Settings>): Promise<Settings> => ipcRenderer.invoke('settings:set', patch),
   login: (): Promise<AuthStatus> => ipcRenderer.invoke('auth:login'),
+  cancelLogin: (): Promise<void> => ipcRenderer.invoke('auth:cancel-login'),
   logout: (): Promise<AuthStatus> => ipcRenderer.invoke('auth:logout'),
   search: (q: string): Promise<Track[]> => ipcRenderer.invoke('spotify:search', q),
   play: (track: Track): Promise<void> => ipcRenderer.invoke('spotify:play', track),
