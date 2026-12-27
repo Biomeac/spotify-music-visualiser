@@ -57,7 +57,7 @@ const spotify = {
   playTrack: (uri) => (hop(), command('track', uri))
 }
 Object.defineProperty(spotify, 'playerPosition', { get: () => position, set: (sec) => (hop(), command('seek', sec * 1000)) })
-Object.defineProperty(spotify, 'currentTrack', { get: () => Object.assign(() => track, track) })
+Object.defineProperty(spotify, 'currentTrack', { get: () => new Proxy(() => track, { get: (_t, k) => track[k] }) })
 
 const data = (buf) => ({ buf, length: buf.length })
 const $ = Object.assign((str) => ({ js: str, dataUsingEncoding: () => data(Buffer.from(str)) }), {
