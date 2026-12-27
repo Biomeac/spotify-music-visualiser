@@ -8,7 +8,11 @@ import { REDIRECT_PORT, REDIRECT_URI, type PlaybackState, type Track } from '../
 const SCOPES = ['user-read-playback-state', 'user-modify-playback-state', 'user-read-currently-playing']
 
 let tokens: Tokens | null = loadTokens()
-let pendingServer: Server | null = null
+let pendingLogin: { server: Server; reject: (e: Error) => void } | null = null
+let signedOut: () => void = () => {}
+
+/** Called when Spotify ends the session (access removed or expired), not when the user signs out. */
+export const onSignedOut = (cb: () => void) => (signedOut = cb)
 
 const b64url = (buf: Buffer) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
@@ -19,10 +23,26 @@ export function logout() {
   saveTokens(null)
 }
 
+/** Gives up waiting for the browser, e.g. when the sign-in tab was closed. */
+export function cancelLogin() {
+  pendingLogin?.server.close()
+  pendingLogin?.reject(new Error('Sign-in was cancelled.'))
+  pendingLogin = null
+}
+
+/** fetch, with a readable message when there is no connection. */
+async function request(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch {
+    throw new Error("Can't reach Spotify. Check your internet connection.")
+  }
+}
+
 export function login(): Promise<void> {
   const clientId = getSettings().clientId
   if (!clientId) return Promise.reject(new Error('Add your Spotify Client ID first.'))
-  pendingServer?.close()
+  cancelLogin()
 
   const verifier = b64url(randomBytes(64))
   const challenge = b64url(createHash('sha256').update(verifier).digest())
@@ -30,6 +50,8 @@ export function login(): Promise<void> {
 
   return new Promise((resolve, reject) => {
     const server = createServer(async (req, res) => {
+      // A browser that reuses this connection would send the next sign-in attempt to this finished one.
+      res.setHeader('Connection', 'close')
       const url = new URL(req.url ?? '/', REDIRECT_URI)
       if (url.pathname !== '/callback') {
         res.writeHead(404).end()
@@ -41,7 +63,9 @@ export function login(): Promise<void> {
       if (url.searchParams.get('state') !== state || !code) {
         res.writeHead(400, { 'Content-Type': 'text/html' }).end(page('Spotify sign-in failed. You can close this tab.'))
         server.close()
-        reject(new Error(url.searchParams.get('error') ?? 'Sign-in was cancelled.'))
+        if (pendingLogin?.server === server) pendingLogin = null
+        const error = url.searchParams.get('error')
+        reject(new Error(!error || error === 'access_denied' ? 'Sign-in was cancelled.' : `Spotify: ${error}`))
         return
       }
       try {
@@ -53,10 +77,13 @@ export function login(): Promise<void> {
         reject(e)
       } finally {
         server.close()
-        pendingServer = null
+        if (pendingLogin?.server === server) pendingLogin = null
       }
     })
-    server.on('error', reject)
+    server.on('error', (e: NodeJS.ErrnoException) => {
+      if (pendingLogin?.server === server) pendingLogin = null
+      reject(e.code === 'EADDRINUSE' ? new Error(`Another app is using port ${REDIRECT_PORT}. Close other copies of Lyrics Visualiser and try again.`) : e)
+    })
     server.listen(REDIRECT_PORT, '127.0.0.1', () => {
       const auth = new URL('https://accounts.spotify.com/authorize')
       auth.search = new URLSearchParams({
@@ -70,17 +97,23 @@ export function login(): Promise<void> {
       }).toString()
       shell.openExternal(auth.toString())
     })
-    pendingServer = server
+    pendingLogin = { server, reject }
   })
 }
 
+class TokenError extends Error {
+  constructor(public status: number, body: string) {
+    super(`Spotify token error ${status}: ${body}`)
+  }
+}
+
 async function exchange(params: Record<string, string>) {
-  const res = await fetch('https://accounts.spotify.com/api/token', {
+  const res = await request('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ client_id: getSettings().clientId, ...params })
   })
-  if (!res.ok) throw new Error(`Spotify token error ${res.status}: ${await res.text()}`)
+  if (!res.ok) throw new TokenError(res.status, await res.text())
   const j = (await res.json()) as { access_token: string; refresh_token?: string; expires_in: number }
   tokens = {
     accessToken: j.access_token,
@@ -100,8 +133,11 @@ async function accessToken(): Promise<string> {
     try {
       await refreshing
     } catch (e) {
+      // Only a refusal from Spotify ends the session. Being offline or a Spotify outage must not sign you out.
+      if (!(e instanceof TokenError) || (e.status !== 400 && e.status !== 401)) throw e
       logout()
-      throw e
+      signedOut()
+      throw new Error('Your Spotify sign-in expired. Connect again to search.')
     }
   }
   return tokens!.accessToken
@@ -122,7 +158,7 @@ export const rateLimitedUntil = () => blockedUntil
 
 async function api<T = unknown>(path: string, init: RequestInit = {}, retried = false): Promise<T | null> {
   if (Date.now() < blockedUntil) throw new RateLimitError(blockedUntil)
-  const res = await fetch(`https://api.spotify.com/v1${path}`, {
+  const res = await request(`https://api.spotify.com/v1${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${await accessToken()}`, 'Content-Type': 'application/json', ...init.headers }
   })

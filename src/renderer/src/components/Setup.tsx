@@ -14,7 +14,8 @@ export default function Setup({ settings, auth, onClose }: { settings: Settings;
       await window.api.setSettings({ clientId: clientId.trim() })
       await window.api.login()
     } catch (e) {
-      setError((e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, ''))
+      const msg = (e as Error).message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
+      if (msg !== 'Sign-in was cancelled.') setError(msg)
     } finally {
       setBusy(false)
     }
@@ -29,6 +30,12 @@ export default function Setup({ settings, auth, onClose }: { settings: Settings;
           ? 'Lyrics already follow the Spotify app. Connect once to search from here and to follow your phone or speakers. It takes about two minutes and stays private to this Mac.'
           : 'One-time setup. It takes about two minutes and keeps your account private to this Mac.'}
       </p>
+      {auth.local === 'denied' && (
+        <p className="notice">
+          macOS is blocking access to the Spotify app. To follow it without signing in, turn on Spotify for Lyrics Visualiser in System
+          Settings › Privacy &amp; Security › Automation, then reopen this app.
+        </p>
+      )}
       <ol className="steps">
         <li>
           <span className="num">1</span>
@@ -71,7 +78,12 @@ export default function Setup({ settings, auth, onClose }: { settings: Settings;
       <button className="primary" disabled={!/^[a-z0-9]{32}$/i.test(clientId.trim()) || busy} onClick={connect}>
         {busy ? 'Waiting for Spotify…' : auth.hasClientId ? 'Connect Spotify' : 'Save & connect Spotify'}
       </button>
-      {onClose && (
+      {busy && (
+        <button className="ghost later" onClick={() => window.api.cancelLogin()}>
+          Cancel
+        </button>
+      )}
+      {onClose && !busy && (
         <button className="ghost later" onClick={onClose}>
           Not now
         </button>
