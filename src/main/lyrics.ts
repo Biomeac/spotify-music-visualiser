@@ -1,4 +1,5 @@
-import type { LyricsResult, Track } from '../shared'
+import type { LyricsResult, TimedLine, Track } from '../shared'
+import { amllById, amllByName, lineDistance, parseLyricsfile } from './timed'
 
 // LRCLIB (https://lrclib.net): free, open, no API key, timestamped (LRC) lyrics.
 const BASE = 'https://lrclib.net/api'
@@ -11,6 +12,8 @@ interface LrclibRecord {
   instrumental: boolean
   plainLyrics: string | null
   syncedLyrics: string | null
+  /** YAML that can hold word-by-word times. */
+  lyricsfile?: string | null
 }
 
 const cache = new Map<string, LyricsResult>()
@@ -49,9 +52,36 @@ export function fetchLyrics(track: Track): Promise<LyricsResult> {
 }
 
 async function lookup(track: Track): Promise<LyricsResult> {
+  // Word times come from a second service, so if it can't be reached the song still gets its line times,
+  // and the next play tries again.
+  let complete = true
+  const optional = <T>(p: Promise<T>) =>
+    p.catch(() => {
+      complete = false
+      return null
+    })
+
+  const [byId, lrclib] = await Promise.all([optional(amllById(track)), fromLrclib(track)])
+  const { result, wordTimed } = lrclib
+
+  // An exact Spotify id is trusted unless the line times show it was timed to a different version.
+  const usable = byId && (!result.synced || (lineDistance(byId, result.synced) ?? 0) < 1.5) ? byId : null
+  let timed: TimedLine[] | null = usable
+  let source = 'AMLL TTML DB'
+  if (!timed && wordTimed) {
+    timed = wordTimed
+    source = 'LRCLIB'
+  }
+  if (!timed && result.synced) timed = await optional(amllByName(track, result.synced))
+
+  const final: LyricsResult = timed ? { ...result, status: 'found', source, timed } : result
+  if (final.status !== 'error' && complete) cache.set(track.id, final)
+  return final
+}
+
+async function fromLrclib(track: Track): Promise<{ result: LyricsResult; wordTimed: TimedLine[] | null }> {
   const firstArtist = track.artists.split(', ')[0]
   const duration = Math.round(track.durationMs / 1000)
-  let result: LyricsResult
   try {
     // Exact match and fuzzy search run in parallel; the exact match wins when it has synced lyrics.
     const [exact, list] = await Promise.all([
@@ -61,20 +91,24 @@ async function lookup(track: Track): Promise<LyricsResult> {
       ).catch(() => null),
       getJson<LrclibRecord[]>(`${BASE}/search?` + new URLSearchParams({ track_name: clean(track.name), artist_name: firstArtist }))
     ])
-    result = toResult(track.id, exact)
-    if (result.status !== 'found') {
-      // Closest duration wins; a different edit of a song has different timings, so stay within 3s.
-      const best = (list ?? [])
-        .filter((r) => Math.abs(r.duration - duration) <= 3)
-        .sort((a, b) => Number(!!b.syncedLyrics) - Number(!!a.syncedLyrics) || Math.abs(a.duration - duration) - Math.abs(b.duration - duration))[0]
-      if (best) {
-        const alt = toResult(track.id, best)
-        if (alt.status === 'found' || result.status === 'not-found') result = alt
-      }
+    let result = toResult(track.id, exact)
+    // Closest duration wins; a different edit of a song has different timings, so stay within 3s.
+    const near = (list ?? [])
+      .filter((r) => Math.abs(r.duration - duration) <= 3)
+      .sort((a, b) => Number(!!b.syncedLyrics) - Number(!!a.syncedLyrics) || Math.abs(a.duration - duration) - Math.abs(b.duration - duration))
+    if (result.status !== 'found' && near[0]) {
+      const alt = toResult(track.id, near[0])
+      if (alt.status === 'found' || result.status === 'not-found') result = alt
     }
+    // Any upload of this song with word times beats one with only line times, as long as the two agree.
+    let wordTimed = parseLyricsfile(exact?.lyricsfile)
+    for (const r of near) {
+      if (wordTimed) break
+      const words = parseLyricsfile(r.lyricsfile)
+      if (words && (!result.synced || (lineDistance(words, result.synced) ?? Infinity) < 0.6)) wordTimed = words
+    }
+    return { result, wordTimed }
   } catch (e) {
-    return { trackId: track.id, status: 'error', synced: null, plain: null, source: String((e as Error).message) }
+    return { result: { trackId: track.id, status: 'error', synced: null, plain: null, source: String((e as Error).message) }, wordTimed: null }
   }
-  cache.set(track.id, result)
-  return result
 }

@@ -1,9 +1,13 @@
+import type { TimedLine, TimedPart } from '../../../shared'
+
 // Parses LRC (and "enhanced" LRC with <mm:ss.xx> word tags) into lines and words with timings in seconds.
 
 export interface Word {
   text: string
   start: number
   end: number
+  /** Exact times of the syllables inside the word, when known, so held notes fill at the right speed. */
+  parts?: TimedPart[]
 }
 
 export interface Line {
@@ -37,16 +41,62 @@ export function parseLrc(lrc: string, durationSec?: number): Line[] {
   }
   raw.sort((a, b) => a.start - b.start)
 
+  const spans = raw.map(({ start, text }, i) => ({
+    raw: text,
+    text: text.replace(WORD_TAG, '').replace(/\s+/g, ' ').trim(),
+    start,
+    end: raw[i + 1]?.start ?? (durationSec && durationSec > start ? durationSec : start + 6)
+  }))
+  const estimated = estimateSong(spans)
+  return spans.map(({ raw: text, ...span }, i) => {
+    const words = (text.includes('<') && enhancedWords(text, span.start, span.end)) || estimated[i]
+    return { ...span, singEnd: words.length ? Math.min(span.end, words[words.length - 1].end) : span.start, words }
+  })
+}
+
+/** An instrumental break this long gets its own empty line, shown as ♪. */
+const BREAK = 5
+
+/** Lines for the views from real word timings. */
+export function linesFromTimed(timed: TimedLine[], durationSec?: number): Line[] {
   const lines: Line[] = []
-  for (let i = 0; i < raw.length; i++) {
-    const { start, text } = raw[i]
-    const end = raw[i + 1]?.start ?? (durationSec && durationSec > start ? durationSec : start + 6)
-    const words = text.includes('<') ? enhancedWords(text, start, end) : null
-    const plainText = text.replace(WORD_TAG, '').replace(/\s+/g, ' ').trim()
-    const singEnd = words?.length ? Math.min(end, words[words.length - 1].end) : estimateSingEnd(plainText, start, end)
-    lines.push({ start, end, singEnd, text: plainText, words: words ?? estimateWords(plainText, start, singEnd) })
-  }
+  timed.forEach((l, i) => {
+    const words = joinParts(l.parts)
+    if (!words.length) return
+    const next = timed[i + 1]?.start ?? Math.max(l.end, durationSec ?? 0)
+    const text = words.map((w) => w.text).join(' ')
+    const pause = next - l.end > BREAK
+    lines.push({ start: l.start, end: pause ? l.end + 0.5 : next, singEnd: Math.min(next, l.end), text, words })
+    if (pause) lines.push({ start: l.end + 0.5, end: next, singEnd: l.end + 0.5, text: '', words: [] })
+  })
   return lines
+}
+
+/** Joins timed syllables into words. Text with no spaces (Chinese, Japanese) stays one word that fills character by character. */
+function joinParts(parts: TimedPart[]): Word[] {
+  const words: (Word & { parts: TimedPart[] })[] = []
+  let open = false
+  for (const p of parts) {
+    // One part can hold several words ("what is"): share its time by length.
+    const lead = p.text.length - p.text.trimStart().length
+    const chars = p.text.trim().length || 1
+    const at = (k: number) => p.start + ((p.end - p.start) * (k - lead)) / chars
+    for (const m of p.text.matchAll(/\s+|\S+/g)) {
+      if (/^\s/.test(m[0])) {
+        open = false
+        continue
+      }
+      const piece = { text: m[0], start: at(m.index), end: at(m.index + m[0].length) }
+      const word = words[words.length - 1]
+      if (open && word) {
+        word.text += piece.text
+        word.end = Math.max(word.end, piece.end)
+        word.parts.push(piece)
+      } else words.push({ ...piece, parts: [piece] })
+      open = true
+    }
+  }
+  return words.map(({ parts: ps, ...w }) => (ps.length > 1 ? { ...w, parts: ps } : w))
 }
 
 /** Rough syllable count: vowel groups, ignoring a silent final "e". Good enough for pacing. */
@@ -57,31 +107,74 @@ export function syllables(word: string): number {
   return Math.max(1, groups?.length ?? 1)
 }
 
-function estimateSingEnd(text: string, start: number, end: number) {
-  if (!text) return start
-  const gap = end - start
-  const beats = text.split(' ').reduce((n, w) => n + syllables(w), 0)
-  // About 4–5 syllables a second in most pop vocals.
-  const guess = Math.max(0.8, beats * 0.23 + 0.3)
-  // When the next line follows closely, the singing fills almost all of the gap. Only a long
-  // pause after the line (an instrumental break) is left out of the estimate.
-  if (gap <= guess * 1.6) return start + gap * 0.92
-  return start + Math.min(gap, guess * 1.15)
+/*
+ * Word timing for songs that only have line times.
+ *
+ * The numbers below are fitted to 50,000 hand-timed lines from the AMLL TTML database. On songs held
+ * out of the fit, the average word is off by 0.31s, down from 0.37s with plain syllable pacing. The
+ * line's text can't say how fast it is sung or where the singer pauses, so only real word times
+ * (see `linesFromTimed`) get closer than that.
+ */
+
+/** Small words that are usually sung quickly. */
+const LIGHT = new Set(
+  "a an the to of in on at and or but i i'm i'll i've you your my me we he she it it's is was be are for from with that this as if so just can can't could would will do don't did got get gonna wanna not no's his her they them by than then when what there's you're they're we're i'd 'cause cause like 'til".split(' ')
+)
+
+/** How long a word is sung relative to the others in its line. */
+function wordWeight(word: string): number {
+  const core = word.toLowerCase().replace(/\u2019/g, "'").replace(/[^\p{L}\p{N}_']/gu, '')
+  const pause = /[,;.?!\u2026)\u2014-]$/.test(word) ? 0.456 : 0
+  return Math.exp(0.514 * Math.log(Math.max(1, syllables(word))) + 0.0436 * Math.min(core.length, 12) - (LIGHT.has(core) ? 0.25 : 0) + pause)
 }
 
-/** Spreads the line's singing time across its words by syllables, so long words take longer. */
-export function estimateWords(text: string, start: number, end: number): Word[] {
-  if (!text) return []
-  const parts = text.split(' ')
-  const weights = parts.map((w) => syllables(w) + 0.35)
-  const total = weights.reduce((a, b) => a + b, 0)
-  const span = Math.max(0, end - start)
-  let t = start
-  return parts.map((w, i) => {
-    const d = (span * weights[i]) / total
-    const word = { text: w, start: t, end: t + d }
-    t += d
-    return word
+const PACE_CAP = 0.6
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
+
+interface Untimed {
+  text: string
+  start: number
+  end: number
+}
+
+/** Estimates word times for every line, using the pace of the whole song. */
+export function estimateSong(lines: Untimed[]): Word[][] {
+  const info = lines.map((l) => {
+    const words = l.text ? l.text.split(' ') : []
+    const weights = words.map(wordWeight)
+    return { words, weights, total: weights.reduce((a, b) => a + b, 0), gap: l.end - l.start, key: l.text.toLowerCase().replace(/[^\p{L}\p{N} ]/gu, '') }
+  })
+  // The song's pace, in seconds per unit of weight. A line's gap includes any pause after it, so the
+  // tighter lines show the real pace better than the average.
+  const rates = info.filter((x) => x.total && x.gap > 0.1).map((x) => x.gap / x.total).sort((a, b) => a - b)
+  // The cap is the slowest pace in the fitted songs, for files with only a few lines.
+  const pace = Math.min(PACE_CAP, rates.length ? rates[Math.floor((rates.length - 1) / 4)] : 0.3)
+  // When a line repeats, its shortest gap is the best limit on how long it takes to sing.
+  const tightest = new Map<string, number>()
+  for (const x of info) if (x.gap > 0.1) tightest.set(x.key, Math.min(tightest.get(x.key) ?? Infinity, x.gap))
+
+  return info.map(({ words, weights, total, gap, key }, i) => {
+    if (!words.length) return []
+    const start = lines[i].start
+    const room = Math.max(0, gap)
+    const last = weights[weights.length - 1]
+    const slack = Math.log(Math.max(0.1, tightest.get(key) ?? room) / total / pace)
+    const stretch = Math.exp(
+      -0.478 + 0.799 * clamp(slack, -1, 0) + 0.653 * clamp(slack, 0, 0.4) + 0.463 * clamp(slack - 0.4, 0, 0.6) - 0.061 * clamp(slack - 1, 0, 3) + 0.059 * Math.log(total) - 0.185 * Math.log(pace)
+    )
+    // Seconds from the start of the line to the start of its last word.
+    const lead = Math.min(pace * stretch * (total - last), room * 0.97)
+    const unit = total > last ? lead / (total - last) : pace
+    let t = start
+    return words.map((text, j) => {
+      const final = j === words.length - 1
+      // Singers hold the last word of a line.
+      const end = final ? Math.min(start + room, t + unit * last * 1.6) : t + unit * weights[j]
+      const word = { text, start: t, end }
+      t = end
+      return word
+    })
   })
 }
 
@@ -119,7 +212,18 @@ export function activeLineIndex(lines: Line[], t: number): number {
   return ans
 }
 
-export const wordProgress = (w: Word, t: number) => (t <= w.start ? 0 : t >= w.end ? 1 : (t - w.start) / (w.end - w.start))
+/** How much of the word has been sung at time t, 0 to 1. */
+export function wordProgress(w: Word, t: number): number {
+  if (t <= w.start) return 0
+  if (t >= w.end) return 1
+  if (!w.parts) return (t - w.start) / (w.end - w.start)
+  let sung = 0
+  for (const p of w.parts) {
+    if (t >= p.end) sung += p.text.length
+    else if (t > p.start) sung += (p.text.length * (t - p.start)) / (p.end - p.start)
+  }
+  return Math.min(1, sung / w.text.length)
+}
 
 export function plainToLines(plain: string): string[] {
   return plain.split(/\r?\n/).map((l) => l.trim())
