@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import type { PlaybackState, Track } from '../shared'
+import { Playhead } from './playhead'
 
 /*
  * Talks to the Spotify desktop app on this Mac through AppleScript, the same way DJ apps do.
@@ -101,7 +102,7 @@ export const localUsable = () => status === 'ok' || status === 'not-running'
 /* ---------------- Live connection ----------------
  * Starting osascript for every reading costs 100–300ms and blurs when the reading was taken, which is
  * what made lyrics drift. Instead, one long-running JavaScript-for-Automation process reads the player
- * every 200ms and stamps each reading with the exact moment it was taken. A second one waits for
+ * every 100ms and notes exactly when it asked and when Spotify answered. A second one waits for
  * commands (play, pause, seek…) so they reach Spotify in a few milliseconds instead of a few hundred.
  */
 
@@ -111,23 +112,29 @@ function run(argv) {
   const out = $.NSFileHandle.fileHandleWithStandardOutput
   const say = (o) => out.writeData($(JSON.stringify(o) + '\\n').dataUsingEncoding($.NSUTF8StringEncoding))
   const app = Application('Spotify')
-  const every = Number(argv[0]) || 0.2
+  const every = Number(argv[0]) || 0.1
   let lastUrl = '', meta = null
+  const trackUrl = () => { try { return app.currentTrack.spotifyUrl() } catch (e) { return '' } }
   while (true) {
     try {
       if (!app.running()) { say({ s: 'not-running' }); lastUrl = ''; delay(1); continue }
+      const url = trackUrl()
+      if (url !== lastUrl) {
+        meta = null
+        const t = app.currentTrack
+        try {
+          meta = { name: t.name(), artist: t.artist(), album: t.album(), dur: t.duration(), art: null }
+          lastUrl = url // only once it worked, so a failed read is tried again
+        } catch (e) {}
+        try { meta.art = t.artworkUrl() } catch (e) {}
+      }
+      const s = app.playerState()
       const t0 = Date.now()
       const p = app.playerPosition()
       const t1 = Date.now()
-      const s = app.playerState()
-      let url = ''
-      try { url = app.currentTrack.spotifyUrl() } catch (e) {}
-      if (url !== lastUrl) {
-        lastUrl = url
-        const t = app.currentTrack
-        try { meta = { name: t.name(), artist: t.artist(), album: t.album(), dur: t.duration(), art: t.artworkUrl() } } catch (e) { meta = null }
-      }
-      say({ s: s, p: p, at: (t0 + t1) / 2, rt: t1 - t0, url: url, meta: meta })
+      // If the song changed while we were asking, the answers belong to two different songs.
+      if (trackUrl() !== url) { lastUrl = ''; continue }
+      say({ s: s, p: p, t0: t0, t1: t1, url: url, meta: meta })
     } catch (e) {
       say({ err: String(e) })
       delay(1)
@@ -159,6 +166,7 @@ function run() {
         else if (c.a === 'previous') app.previousTrack()
         else if (c.a === 'seek') app.playerPosition = c.pos
         else if (c.a === 'track') app.playTrack(c.uri)
+        else if (c.a === 'resync') { if (app.playerState() === 'playing') app.play() }
       } catch (e) { res = String(e).replace(/\\n/g, ' ') }
       out.writeData($(res + '\\n').dataUsingEncoding($.NSUTF8StringEncoding))
     }
@@ -171,8 +179,32 @@ let latest: { state: PlaybackState | null; at: number } = { state: null, at: 0 }
 let listener: ((p: PlaybackState | null) => void) | null = null
 const pendingAcks: ((r: string) => void)[] = []
 
+const playhead = new Playhead()
+
+/*
+ * When a song starts by itself (the previous one ended, autoplay, crossfade), Spotify's Mac app reports a
+ * position that is off by a second or two for the whole song. Telling it to play while it is already
+ * playing changes nothing you can hear, but makes it report the right position again. Lyric Fever works
+ * around the same Spotify bug this way. The last nudge covers Spotify's longest crossfade (12s).
+ */
+const RESYNC_AFTER_MS = [700, 2000, 13000]
+let resyncTimers: NodeJS.Timeout[] = []
+let watched = { id: null as string | null, playing: false, positionMs: 0 }
+
+function watchForNewSong(id: string | null, playing: boolean, positionMs: number) {
+  const restarted = id === watched.id && positionMs < 3000 && watched.positionMs - positionMs > 5000 // repeat
+  if (id !== watched.id || restarted) {
+    resyncTimers.forEach(clearTimeout)
+    resyncTimers = []
+  }
+  const started = playing && (id !== watched.id || restarted || (!watched.playing && !resyncTimers.length))
+  // A new song that is still paused is picked up when it starts playing.
+  watched = { id, playing, positionMs }
+  if (id && started) resyncTimers = RESYNC_AFTER_MS.map((ms) => setTimeout(() => void fastCommand({ a: 'resync' }), ms))
+}
+
 function onReading(line: string) {
-  let r: { s?: string; p?: number; at?: number; url?: string; err?: string; meta?: { name: string; artist: string; album: string; dur: number; art: string } | null }
+  let r: { s?: string; p?: number; t0?: number; t1?: number; url?: string; err?: string; meta?: { name: string; artist: string; album: string; dur: number; art: string } | null }
   try {
     r = JSON.parse(line)
   } catch {
@@ -184,24 +216,30 @@ function onReading(line: string) {
   }
   if (r.s === 'not-running') {
     status = 'not-running'
+    watchForNewSong(null, false, 0)
     latest = { state: null, at: Date.now() }
     listener?.(null)
     return
   }
   status = 'ok'
-  const sampledAt = Math.round(r.at ?? Date.now())
+  // The song's details could not be read yet; the next reading tries again.
+  if (r.url?.startsWith('spotify:track:') && !r.meta) return
+  const sampledAt = r.t1 ?? Date.now()
   const isPlaying = r.s === 'playing'
   const id = r.url?.split(':').pop() ?? ''
   let state: PlaybackState
   if (!r.url?.startsWith('spotify:track:') || !id || !r.meta) state = { track: null, isPlaying, progressMs: 0, sampledAt, device: 'This Mac' }
-  else
+  else {
+    const positionMs = Number(r.p) * 1000
+    watchForNewSong(id, isPlaying, positionMs)
     state = {
       track: { id, uri: r.url, name: r.meta.name, artists: r.meta.artist, album: r.meta.album, artUrl: r.meta.art || null, durationMs: Number(r.meta.dur) },
       isPlaying,
-      progressMs: Math.round(Number(r.p) * 1000),
+      progressMs: playhead.update({ trackId: id, isPlaying, positionMs, askedAt: r.t0 ?? sampledAt, answeredAt: sampledAt }),
       sampledAt,
       device: 'This Mac'
     }
+  }
   latest = { state, at: Date.now() }
   listener?.(state)
 }
@@ -224,7 +262,7 @@ export function startLive(onState: (p: PlaybackState | null) => void) {
   if (process.platform !== 'darwin') return
   listener = onState
   if (!reader) {
-    reader = spawn('osascript', ['-l', 'JavaScript', '-e', READER, '0.2'])
+    reader = spawn('osascript', ['-l', 'JavaScript', '-e', READER, '0.1'])
     lines(reader, onReading)
     reader.stderr?.on('data', (d: Buffer) => {
       if (isDenied(d.toString())) status = 'denied'
@@ -238,9 +276,11 @@ export function startLive(onState: (p: PlaybackState | null) => void) {
   if (!commander) {
     commander = spawn('osascript', ['-l', 'JavaScript', '-e', COMMANDER])
     lines(commander, (l) => pendingAcks.shift()?.(l))
+    commander.stdin?.on('error', () => {}) // it went away mid-write; the exit handler restarts it
     commander.on('exit', () => {
       commander = null
       while (pendingAcks.length) pendingAcks.shift()?.('exited')
+      if (listener && status !== 'denied') setTimeout(() => startLive(onState), 2000)
     })
   }
 }

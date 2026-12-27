@@ -2,7 +2,8 @@ import { execFile } from 'node:child_process'
 
 /*
  * Which speakers or headphones is the Mac playing through? Bluetooth adds a fixed delay between
- * Spotify's clock and what you hear (AirPods are around 0.2s), which makes lyrics look early.
+ * Spotify's clock and what you hear (AirPods are around 0.2s) and AirPlay buffers about 2s, which makes
+ * lyrics look early.
  */
 
 export interface Output {
@@ -29,7 +30,7 @@ export function detectOutput(): Promise<Output> {
         const items = (data.SPAudioDataType ?? []).flatMap((d) => d._items ?? [])
         const out = items.find((i) => i.coreaudio_default_audio_output_device === 'spaudio_yes')
         const transport = out?.coreaudio_device_transport ?? ''
-        const latencyMs = /bluetooth/i.test(transport) ? 200 : 0
+        const latencyMs = /airplay/i.test(transport) ? 2000 : /bluetooth/i.test(transport) ? 200 : 0
         current = { name: out?._name ?? null, latencyMs }
       } catch {
         // Keep the last known value.

@@ -108,6 +108,10 @@ export interface Settings {
   messages: MessagesSettings
   /** Extra timing offset remembered per Spotify track id, in ms. */
   trackOffsets: Record<string, number>
+  /** Which version of the song clock trackOffsets were tuned against. */
+  clockVersion?: number
+  /** Offsets tuned against an older clock: kept in the file, not used. */
+  oldTrackOffsets?: Record<string, number>
   /** Delay lyrics automatically to match Bluetooth headphones and speakers. */
   autoLatency: boolean
 }
